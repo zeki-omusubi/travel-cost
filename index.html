@@ -504,14 +504,10 @@ function withRoundedSettlements(result) {
   result.rounding_error = Math.round(result.people.reduce((sum, p) => sum + (p.rounded_settlement || 0), 0));
   return result;
 }
+// 重複判定用に名前を正規化（全角/半角・大文字/小文字・余分な空白の違いを無視）
+const normalizeName = v => String(v ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const safeFileName = v => { const n = String(v||"").trim().replace(/[\\/:*?"<>|]/g,"_").replace(/\s+/g," "); return n||"travel-cost"; };
-
-// 同名の車がある場合は「車名 (1)」「車名 (2)」のように区別して表示する
-function carLabel(car) {
-  const same = state.cars.filter(c => c.name === car.name);
-  return same.length < 2 ? car.name : `${car.name} (${same.indexOf(car) + 1})`;
-}
 
 // ── CRUD ──
 async function removePerson(id, name) {
@@ -543,12 +539,12 @@ function renderPeople() {
 
 function renderCars() {
   carsList.innerHTML = state.cars.map(c => `
-    <span class="chip">${esc(carLabel(c))}<button class="delete-button" type="button" data-car-id="${c.id}" data-name="${esc(carLabel(c))}">×</button></span>
+    <span class="chip">${esc(c.name)}<button class="delete-button" type="button" data-car-id="${c.id}" data-name="${esc(c.name)}">×</button></span>
   `).join("");
   carsList.querySelectorAll("[data-car-id]").forEach(b =>
     b.addEventListener("click", () => removeCar(b.dataset.carId, b.dataset.name))
   );
-  getTripCards().slice(state.cars.length).forEach(card => card.remove());
+  if (state.cars.length === 0) getTripCards().forEach(card => card.remove());
   document.querySelectorAll(".trip-card").forEach(fillTripCardOptions);
   refreshTripCarControls();
 }
@@ -573,23 +569,21 @@ function getSelectedCarIds(exceptCard = null) {
 function fillCarSelect(card) {
   const select = card.querySelector(".carSelect");
   const current = select.value;
-  const selectedIds = getSelectedCarIds(card);
-  select.innerHTML = state.cars.map(car => {
-    const value = String(car.id);
-    const disabled = selectedIds.has(value) ? " disabled" : "";
-    return `<option value="${value}"${disabled}>${esc(carLabel(car))}</option>`;
-  }).join("");
-  const currentIsAvailable = current && state.cars.some(car => String(car.id) === current) && !selectedIds.has(current);
-  const fallback = state.cars.find(car => !selectedIds.has(String(car.id)));
-  if (currentIsAvailable) select.value = current;
-  else if (fallback) select.value = String(fallback.id);
+  select.innerHTML = state.cars.map(car => `<option value="${car.id}">${esc(car.name)}</option>`).join("");
+  if (current && state.cars.some(car => String(car.id) === current)) {
+    select.value = current;
+  } else {
+    // 未選択・削除済みの場合は、他のカードで未使用の車を優先して初期選択
+    const usedIds = getSelectedCarIds(card);
+    const fallback = state.cars.find(car => !usedIds.has(String(car.id))) || state.cars[0];
+    if (fallback) select.value = String(fallback.id);
+  }
 }
 
 function refreshTripCarControls() {
   getTripCards().forEach(fillCarSelect);
   if (typeof addTripCarButton !== "undefined") {
-    const limitReached = getTripCards().length >= state.cars.length;
-    addTripCarButton.disabled = state.cars.length === 0 || limitReached;
+    addTripCarButton.disabled = state.cars.length === 0;
   }
 }
 
@@ -788,7 +782,7 @@ function syncCarDefaults(card) {
   const carId = card.querySelector(".carSelect").value;
   const car = state.cars.find(c => String(c.id) === String(carId));
   if (!car) return;
-  card.querySelector(".car-summary-name").textContent = `${carLabel(car)} カーの設定`;
+  card.querySelector(".car-summary-name").textContent = `${car.name} カーの設定`;
   // 車名と同じ名前のメンバーがいれば運転手・駐車場支払者を自動セット
   const matched = state.people.find(p => p.name === car.name);
   if (matched) {
@@ -947,10 +941,6 @@ function addTripCar() {
     alert("\u8eca\u3092\u767b\u9332\u3057\u3066\u304b\u3089\u8ffd\u52a0\u3057\u3066\u304f\u3060\u3055\u3044");
     return;
   }
-  if (getTripCards().length >= state.cars.length) {
-    alert("\u767b\u9332\u6e08\u307f\u306e\u8eca\u306e\u53f0\u6570\u4ee5\u4e0a\u306f\u8ffd\u52a0\u3067\u304d\u307e\u305b\u3093");
-    return;
-  }
   const wrapper = document.createElement("div");
   wrapper.innerHTML = _makeTripCardHTML();
   const card = wrapper.firstElementChild;
@@ -966,7 +956,7 @@ function buildTripPayload() {
     cars: [...document.querySelectorAll(".trip-card")].map(card => {
       const car = state.cars.find(c => String(c.id) === card.querySelector(".carSelect").value);
       return {
-        car_id: car?.id, car_name: car ? carLabel(car) : "車",
+        car_id: car?.id, car_name: car?.name || "車",
         driver_id: card.querySelector(".driverSelect").value,
         parking_payer_id: card.querySelector(".parkingPayerSelect").value,
         participant_ids: [...card.querySelectorAll(".participantInput:checked")].map(i => i.value),
@@ -1208,6 +1198,8 @@ carForm.addEventListener("submit", async event => {
   const body = Object.fromEntries(new FormData(carForm));
   const name = body.name.trim();
   if (!name) return;
+  const dup = state.cars.find(c => normalizeName(c.name) === normalizeName(name));
+  if (dup) { alert(`「${dup.name}」と同じ車名が登録済みです`); return; }
   const id = state.cars.length ? Math.max(...state.cars.map(c => c.id)) + 1 : 1;
   state.cars.push({ id, name });
   carForm.reset();
